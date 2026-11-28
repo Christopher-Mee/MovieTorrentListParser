@@ -39,6 +39,10 @@ class MovieDebug:
     SPOKEN_LANG_SELECTION = "spoken language selection"
     NORMAL_RERUN_WITH_DEBUGGING = "normal rerun plus debugging"
 
+    # RERUN CONSTANTS
+    SINGLE_ROW_SELECTED = 1
+    FIRST_ROW_INDEX = 0
+
     # LANGUAGE SELECTION
     LANG_CODE_KEY = "iso_639_1"
     LANG_NAME_KEY = "name"
@@ -280,6 +284,7 @@ class MovieDebug:
             debugOut.print(f"{debugTitle}\n\n" + self.dfToString(dfDebug))
 
         while True:
+            debugOut.clearRecord()
             printTable()
 
             # prompt user to continue, exit, or edit a row. Long dfs cause the
@@ -291,6 +296,7 @@ class MovieDebug:
 
             if choice == "y":
                 debugOut.clear()
+                debugOut.clearRecord()
                 return
             if choice == "n":
                 sys.exit(0)
@@ -384,16 +390,19 @@ class MovieDebug:
     def promptRerun(self, parsedMovies, debugOut, rerunMode, *, beforeRerun=None):
         # prompts and titles
         debugOnRerunPrompt = "Enable debugging for the re-run? (Y/N, blank to skip): "
-        rerunPromptTitle = "\nRe-running line {lineIndex} with {rerunMode}:"
+        rerunRowPromptTitle = "\nRe-running line {lineNumber} with {rerunMode}:"
+        rerunRowsPromptTitle = "\nRe-running {lineCount} lines with {rerunMode}:"
         applyChangesPrompt = "\nApply these changes? [Y/N]: "
 
         # keep changes msg's
-        rerunDiscardedResult = "\nNo changes were made!"
-        rerunAcceptedResult = "\nUpdated row {lineIndex} successfully!"
+        rerunResultDiscarded = "\nNo changes were made!"
+        rerunResultAccepted = "\nUpdated row {lineNumber} successfully!"
+        # ^ references row, but uses the line number shown in the user prompt
+        # for consistency.
 
         # error msg's
         fileReadError = (
-            "\nCould not read line {lineIndex} from input file. No changes were made."
+            "\nCould not read line {lineNumber} from input file. No changes were made."
         )
         rerunFailedToLaunch = "\nFailed to launch re-run debug session: {e}"
         rerunNoResult = "\nRe-run did not produce a result. No changes were made."
@@ -401,15 +410,18 @@ class MovieDebug:
             "\nRe-run produced an invalid result. No changes were made."
         )
 
-        # row selection
-        if not (result := self.consoleInput.promptRowSelection(parsedMovies, debugOut)):
+        # row(s) selection
+        if not (
+            result := self.consoleInput.promptRowsSelection(parsedMovies, debugOut)
+        ):
             return
-        rowIndexStr, firstRow = result
+        selectedRows, firstRowIndex = result
 
         # run additional provided lambda function before continuing
         if beforeRerun:
-            rowData = parsedMovies.iloc[int(rowIndexStr) - firstRow]
-            beforeRerun(rowData)
+            for selectedRow in selectedRows:
+                rowData = parsedMovies.iloc[selectedRow - firstRowIndex]
+                beforeRerun(rowData)
 
         # debug selection
         if rerunMode == self.NORMAL_RERUN_WITH_DEBUGGING:
@@ -421,40 +433,66 @@ class MovieDebug:
                 onBlank=BlankMeans.No,
             )
 
-        # get original torrent name
-        lineIndex = (
-            int(rowIndexStr) if self.MATCH_TEXT_FILE_INDEX else int(rowIndexStr) + 1
-        )
-        try:
-            torrentName = self.getTorrentNameFromFile(self.inputTextFilePath, lineIndex)
-        except OSError:
-            torrentName = None
+        # get original torrent names for every selected row
+        rerunRows = []
+        for selectedRow in selectedRows:
+            # set the selectedRow number to match the input text file line numbers
+            lineNumber = selectedRow if self.MATCH_TEXT_FILE_INDEX else selectedRow + 1
+            try:
+                torrentName = self.getTorrentNameFromFile(
+                    self.inputTextFilePath, lineNumber
+                )
+            except OSError:
+                torrentName = None
 
-        if not torrentName:
-            print(self.consoleInput.formatPrompt(fileReadError, lineIndex=lineIndex))
+            if not torrentName:
+                print(
+                    self.consoleInput.formatPrompt(fileReadError, lineNumber=lineNumber)
+                )
+                continue
+
+            # save old row
+            oldRowDataIndex = parsedMovies.index[selectedRow - firstRowIndex]
+            rerunRows.append(
+                (
+                    lineNumber,
+                    oldRowDataIndex,
+                    torrentName,
+                    parsedMovies.loc[oldRowDataIndex],
+                )
+            )
+
+        # all selected rows failed
+        if not rerunRows:
             return
 
-        # save old row
-        oldDfIndex = parsedMovies.index[int(rowIndexStr) - firstRow]
-        oldRowData = parsedMovies.loc[oldDfIndex]
-
         # create temp file used to send and receive data from the subprocess.
-        # write original torrent name to tmp file, acts like a single name run.
+        # write every selected original torrent name to tmp file, same as input file.
         with tempfile.NamedTemporaryFile(
             mode="w", suffix=".txt", delete=False, encoding="utf-8"
         ) as tmpFile:
-            tmpFile.write(
-                torrentName if torrentName.endswith("\n") else torrentName + "\n"
-            )
+            for _, _, torrentName, _ in rerunRows:
+                tmpFile.write(
+                    torrentName if torrentName.endswith("\n") else torrentName + "\n"
+                )
             tmpPath = tmpFile.name
 
         # run re-run subprocess
         scriptPath = str(Path(sys.argv[self.FILE_PATH]).resolve())
-        print(
-            self.consoleInput.formatPrompt(
-                rerunPromptTitle.format(lineIndex=lineIndex, rerunMode=rerunMode)
+
+        if self.SINGLE_ROW_SELECTED == len(rerunRows):
+            lineNumber, _, _, _ = rerunRows[self.FIRST_ROW_INDEX]
+            rerunTitle = self.consoleInput.formatPrompt(
+                rerunRowPromptTitle.format(lineNumber=lineNumber, rerunMode=rerunMode)
             )
-        )
+        else:
+            lineCount = len(rerunRows)
+            rerunTitle = self.consoleInput.formatPrompt(
+                rerunRowsPromptTitle.format(lineCount=lineCount, rerunMode=rerunMode)
+            )
+
+        print(rerunTitle)
+        print()
         try:
             # set subprocess arguments
             append = "false"  # cannot append, required step to import result
@@ -482,7 +520,7 @@ class MovieDebug:
 
         # read the subprocess output
         try:
-            newRow = pd.read_pickle(tmpPath)
+            newRows = pd.read_pickle(tmpPath)
         except (OSError, EOFError, pickle.UnpicklingError, ValueError):
             print(self.consoleInput.formatPrompt(rerunNoResult))
             return
@@ -492,38 +530,56 @@ class MovieDebug:
             except OSError:
                 pass
 
-        if not isinstance(newRow, pd.DataFrame):
+        if not isinstance(newRows, pd.DataFrame):
             print(self.consoleInput.formatPrompt(rerunInvalidResult))
             return
 
-        if newRow.empty:
+        if newRows.empty:
             print(self.consoleInput.formatPrompt(rerunNoResult))
             return
-        if len(newRow) != 1 or not newRow.columns.equals(parsedMovies.columns):
+
+        readRowsCount = len(newRows)
+        rerunRowsCount = len(rerunRows)
+        if readRowsCount != rerunRowsCount or not newRows.columns.equals(
+            parsedMovies.columns
+        ):
             print(self.consoleInput.formatPrompt(rerunInvalidResult))
             return
 
-        newRowData = newRow.iloc[0]
+        # display old vs new comparison for each rerun row, one at a time
+        compareOut = ConsoleDebug()
 
-        # display old vs new
-        dfCompare = pd.DataFrame(
-            [oldRowData.values, newRowData.values],
-            index=["OLD", "NEW"],
-            columns=newRow.columns,
-        )
-        print(self.dfToString(dfCompare))
-
-        # confirm before applying
-        if not self.consoleInput.promptYesNo(
-            self.consoleInput.formatPrompt(applyChangesPrompt), debugOut
+        for newRowDataIndex, (lineNumber, oldRowDataIndex, _, oldRowData) in enumerate(
+            rerunRows
         ):
-            print(self.consoleInput.formatPrompt(rerunDiscardedResult))
-            return
+            newRowData = newRows.iloc[newRowDataIndex]
 
-        # apply new row data, overwriting old data
-        parsedMovies.loc[oldDfIndex] = newRowData.values
+            dfCompare = pd.DataFrame(
+                [oldRowData.values, newRowData.values],
+                index=["OLD", "NEW"],
+                columns=newRows.columns,
+            )
+            compareOut.print(self.dfToString(dfCompare))
 
-        print(self.consoleInput.formatPrompt(rerunAcceptedResult, lineIndex=lineIndex))
+            # confirm before applying
+            if self.consoleInput.promptYesNo(
+                self.consoleInput.formatPrompt(applyChangesPrompt), compareOut
+            ):
+                # apply new row data, overwriting old data
+                parsedMovies.loc[oldRowDataIndex] = newRowData.values
+
+                resultMsg = self.consoleInput.formatPrompt(
+                    rerunResultAccepted, lineNumber=lineNumber
+                )
+            else:
+                resultMsg = self.consoleInput.formatPrompt(rerunResultDiscarded)
+
+            # print result and clear current comparison
+            # don't clear if last comparison
+            compareOut.print(resultMsg)
+            if newRowDataIndex < len(rerunRows) - 1:
+                compareOut.waitForAnyKey()
+                compareOut.clear()
 
     def promptRerunMovieWithSearchYearFallback(self, parsedMovies, debugOut):
         return self.promptRerun(parsedMovies, debugOut, self.SEARCH_YEAR_FALLBACK)
@@ -632,17 +688,17 @@ class MovieDebug:
                 ),
             ),
             (
-                "rerun row using original torrent name with TMDb search-year fallback",
+                "rerun row(s) using original torrent name with TMDb search-year fallback",
                 lambda: self.promptRerunMovieWithSearchYearFallback(parsedMovies, dout),
             ),
             (
-                "rerun row using original torrent name with spoken language selection",
+                "rerun row(s) using original torrent name with spoken language selection",
                 lambda: self.promptRerunMovieWithSpokenLangSelection(
                     parsedMovies, dout
                 ),
             ),
             (
-                "rerun row using original torrent name with debugging enabled",
+                "rerun row(s) using original torrent name with debugging enabled",
                 lambda: self.promptNormalRerun(parsedMovies, dout),
             ),
             (
@@ -696,6 +752,7 @@ class MovieDebug:
             if refreshTable is not None:
                 callerDebugOut.clear()
                 refreshTable()
+                callerDebugOut.replay()
 
     def finalOutputDebug(self, parsedMovies, inputTextFilePath):
         self.inputTextFilePath = inputTextFilePath

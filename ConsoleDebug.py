@@ -93,6 +93,13 @@ class ConsoleDebug:
         self._initial_top = self._get_info().srWindow.Top
         self._start = None
         self._end = None
+        self._recorded = []
+
+        # buffered row where the prompt currently being answered began, and that prompt's
+        # text. A prompt and its answer can wrap over several lines, so
+        # reAskSameLine needs the start row, not just the row above the cursor.
+        self._prompt_start_y = None
+        self._last_prompt = None
 
     def _get_info(self):
         info = CONSOLE_SCREEN_BUFFER_INFO()
@@ -116,7 +123,10 @@ class ConsoleDebug:
         if self._start is None:
             self._start = self._get_info().dwCursorPosition
 
+        self._prompt_start_y = self._get_info().dwCursorPosition.Y
+        self._last_prompt = prompt
         answer = input(prompt)
+        self._recordAnswer(prompt, answer)
 
         # input() echoes the typed text and leaves the cursor on the line
         # below after Enter. Track it so clear() wipes the prompt line and
@@ -155,6 +165,7 @@ class ConsoleDebug:
         # stays put until the first echo'd keystroke pulls it back down --
         # exactly when the user starts answering. Falls back to ask()-style
         # prompting when nothing scrolled.
+        prompt_start_y = self._get_info().dwCursorPosition.Y
         if (
             self._start is not None
             and self._end is not None
@@ -174,6 +185,9 @@ class ConsoleDebug:
         # below after Enter. Track it so clear() wipes the prompt line and
         # that extra line instead of leaving a hanging row behind.
         self._end = self._get_info().dwCursorPosition
+        self._prompt_start_y = prompt_start_y
+        self._last_prompt = prompt
+        self._recordAnswer(prompt, result)
 
         return result.strip().lower()
 
@@ -194,39 +208,121 @@ class ConsoleDebug:
         print()
         self._end = self._get_info().dwCursorPosition
 
+    def _wipeLines(self, start_y, end_y):
+        """Wipe lines start_y to end_y-1 with spaces."""
+        info = self._get_info()
+        written = wintypes.DWORD()
+        for line_y in range(start_y, end_y):
+            line_start = COORD(0, line_y)
+            self.kernel32.SetConsoleCursorPosition(self.handle, line_start)
+            self.kernel32.FillConsoleOutputCharacterW(
+                self.handle,
+                " ",
+                info.dwSize.X,
+                line_start,
+                ctypes.byref(written),
+            )
+            self.kernel32.FillConsoleOutputAttribute(
+                self.handle,
+                info.wAttributes,
+                info.dwSize.X,
+                line_start,
+                ctypes.byref(written),
+            )
+
     def reAskSameLine(self, prompt):
         """Re-display `prompt` on its original line after bad input and read
         again. Expects the cursor to be on the line just below the prompt
         (where a bare input() left it) and the prompt to have started at
-        column 0 of its line."""
+        column 0 of its line. When the prompt and its answer wrapped over
+        several lines, wipes every line they occupied, back to the row the
+        prompt started on, instead of only the last wrapped line."""
         info = self._get_info()
-        line_y = info.dwCursorPosition.Y - 1
-        line_start = COORD(0, line_y)
+        cursor_y = info.dwCursorPosition.Y
 
-        # back to the prompt line and wipe it
-        self.kernel32.SetConsoleCursorPosition(self.handle, line_start)
-        written = wintypes.DWORD()
-        self.kernel32.FillConsoleOutputCharacterW(
-            self.handle,
-            " ",
-            info.dwSize.X,
-            line_start,
-            ctypes.byref(written),
-        )
-        self.kernel32.FillConsoleOutputAttribute(
-            self.handle,
-            info.wAttributes,
-            info.dwSize.X,
-            line_start,
-            ctypes.byref(written),
-        )
+        # use the tracked prompt start only when this is the same prompt
+        # that was just read; a prompt printed by a bare input() elsewhere
+        # was never tracked, so fall back to the single line above the
+        # cursor, as before
+        if (
+            self._last_prompt == prompt
+            and self._prompt_start_y is not None
+            and self._prompt_start_y < cursor_y
+        ):
+            prompt_start_y = self._prompt_start_y
+        else:
+            prompt_start_y = cursor_y - 1
 
-        # reprint the prompt (without leading newlines) and read fresh
+        # back to the prompt's first line and wipe every line it occupied
+        self._wipeLines(prompt_start_y, cursor_y)
+
+        # reprint the prompt at its original start and read fresh
+        self.kernel32.SetConsoleCursorPosition(self.handle, COORD(0, prompt_start_y))
         print(prompt.lstrip("\r\n"), end="", flush=True)
+        self._prompt_start_y = prompt_start_y
+        self._last_prompt = prompt
+        # re-ask is the guard against a bad replay: drop the old prompt+answer
+        # record now, before reading, so a bad answer can never survive into
+        # replay, even if the new record below fails to replace it
+        if self._recorded and self._recorded[-1].startswith(prompt):
+            self._recorded.pop()
         result = input()
         self._end = self._get_info().dwCursorPosition
+        self._recordAnswer(prompt, result)
 
         return result.strip().lower()
+
+    def erasePrompt(self):
+        """Erase the last prompt that was read, and nothing else. Wipes
+        every line the prompt and its answer occupied, back to the row the
+        prompt started on, then leaves the cursor at that row, so the next
+        output starts where the prompt was. The table above the prompt is left
+        untouched, and the viewport is not moved. Used after the user has
+        answered a prompt, so a later clear() does not have to wipe that prompt
+        line as well."""
+        if self._prompt_start_y is None:
+            return
+
+        info = self._get_info()
+        cursor_y = info.dwCursorPosition.Y
+        prompt_start_y = self._prompt_start_y
+        if prompt_start_y >= cursor_y:
+            return
+
+        self._wipeLines(prompt_start_y, cursor_y)
+
+        self.kernel32.SetConsoleCursorPosition(self.handle, COORD(0, prompt_start_y))
+        self._end = self._get_info().dwCursorPosition
+        self._prompt_start_y = None
+        self._last_prompt = None
+
+    def _recordAnswer(self, prompt, result):
+        # Record prompt + raw answer + newline, exactly as displayed: prompt as
+        # passed (leading \n and trailing space included), answer as typed (not
+        # stripped/lowered), then the newline from Enter. A re-ask of the same
+        # prompt replaces the previous record for that prompt, so replay shows
+        # only the final answer, not the invalid one.
+        text = f"{prompt}{result}\n"
+        if self._recorded and self._recorded[-1].startswith(prompt):
+            self._recorded[-1] = text
+        else:
+            self._recorded.append(text)
+
+    def record(self, text):
+        """Manually record `text` to be replayed later. Nothing is
+        recorded automatically: only what the caller records here
+        is held, so the caller always knows what the record holds."""
+        self._recorded.append(text)
+
+    def replay(self):
+        """Print everything recorded, in the order it was recorded."""
+        for text in self._recorded:
+            self.print(text, end="")
+
+    def clearRecord(self):
+        """Deep clear of the record only. Call when the screen is
+        finished, so the next screen starts with an empty record."""
+        self._recorded = []
 
     def clear(self):
         if self._start is None or self._end is None:
@@ -236,7 +332,12 @@ class ConsoleDebug:
         width = info.dwSize.X
         written = wintypes.DWORD()
 
-        for y in range(self._start.Y, self._end.Y + 1):
+        # the cursor may be past _end: plain print() output after the last
+        # tracked print/input moves it without updating _end, so wipe up
+        # to wherever the cursor actually is now
+        end_y = max(self._end.Y, info.dwCursorPosition.Y)
+
+        for y in range(self._start.Y, end_y + 1):
             position = COORD(0, y)
 
             self.kernel32.FillConsoleOutputCharacterW(
