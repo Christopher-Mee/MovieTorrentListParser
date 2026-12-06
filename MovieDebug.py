@@ -725,7 +725,9 @@ class MovieDebug:
             refreshTable=refreshTable,
         )
 
-    def promptOptionsMenu(self, parsedMovies, callerDebugOut, refreshTable=None):
+    def promptFinalOutputDebugMenu(
+        self, parsedMovies, callerDebugOut, refreshTable=None
+    ):
         dout = ConsoleDebug()
 
         optionsTitle = "Debug Options:"
@@ -816,6 +818,6 @@ class MovieDebug:
         self.screenDebugTable(
             parsedMovies,
             debugTitle="\n" + "Final Output Screening:",
-            onEditSelection=self.promptOptionsMenu,
+            onEditSelection=self.promptFinalOutputDebugMenu,
             debugPrompt="Clear debug output and finish? Or edit row? [Y/N/E]:",
         )
