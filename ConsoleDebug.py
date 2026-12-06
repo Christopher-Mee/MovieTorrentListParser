@@ -111,7 +111,9 @@ class ConsoleDebug:
 
         return info
 
-    def print(self, *args, **kwargs):
+    def print(self, *args, record=False, **kwargs):
+        """Normal print and if needed records the output for later replay. Also,
+        saves the cursor position for clearBackToStart() to use later."""
         if self._start is None:
             self._start = self._get_info().dwCursorPosition
 
@@ -119,21 +121,11 @@ class ConsoleDebug:
 
         self._end = self._get_info().dwCursorPosition
 
-    def ask(self, prompt=""):
-        if self._start is None:
-            self._start = self._get_info().dwCursorPosition
-
-        self._prompt_start_y = self._get_info().dwCursorPosition.Y
-        self._last_prompt = prompt
-        answer = input(prompt)
-        self._recordAnswer(prompt, answer)
-
-        # input() echoes the typed text and leaves the cursor on the line
-        # below after Enter. Track it so clear() wipes the prompt line and
-        # that extra line instead of leaving a hanging row behind.
-        self._end = self._get_info().dwCursorPosition
-
-        return answer.strip().lower() == "y"
+        if record:
+            text = " ".join(str(arg) for arg in args)
+            if "sep" in kwargs:
+                text = kwargs["sep"].join(str(arg) for arg in args)
+            self._recorded.append(text + ("\n" if kwargs.get("end", "\n") else ""))
 
     def restoreViewport(self):
         # put the viewport back exactly where it was when the helper was
@@ -158,13 +150,12 @@ class ConsoleDebug:
         )
 
     def _readAnswer(self, prompt=""):
-        # Shared reader behind autoScrollThenAsk/autoScrollThenChoose: if
-        # the last printed output scrolled out of view, print the prompt
-        # normally, then restore the original viewport so every row can be
-        # screened top-to-bottom. input() writes nothing more, so the viewport
-        # stays put until the first echo'd keystroke pulls it back down --
-        # exactly when the user starts answering. Falls back to ask()-style
-        # prompting when nothing scrolled.
+        # Shared reader behind autoScrollThenPrompt: if the last printed output
+        # scrolled out of view, print the prompt normally, then restore the
+        # original viewport so every row can be screened top-to-bottom. input()
+        # writes nothing more, so the viewport stays put until the first echo'd
+        # keystroke pulls it back down - exactly when the user starts answering.
+        # Falls back to normal prompting when scrolling not needed.
         prompt_start_y = self._get_info().dwCursorPosition.Y
         if (
             self._start is not None
@@ -181,8 +172,8 @@ class ConsoleDebug:
 
             result = input(prompt)
 
-        # input() echoes the typed text and leaves the cursor on the line
-        # below after Enter. Track it so clear() wipes the prompt line and
+        # input() echoes the typed text and leaves the cursor on the line below
+        # after Enter. Track it so clearBackToStart() wipes the prompt line and
         # that extra line instead of leaving a hanging row behind.
         self._end = self._get_info().dwCursorPosition
         self._prompt_start_y = prompt_start_y
@@ -191,18 +182,14 @@ class ConsoleDebug:
 
         return result.strip().lower()
 
-    def autoScrollThenAsk(self, prompt=""):
-        return self._readAnswer(prompt) == "y"
-
-    def autoScrollThenChoose(self, prompt=""):
-        # Like autoScrollThenAsk, but returns the raw choice string so
-        # callers can offer more than Y/N.
+    def autoScrollThenPrompt(self, prompt=""):
+        # Returns the raw choice string so callers can offer more than Y/N.
         return self._readAnswer(prompt)
 
     def waitForAnyKey(self, prompt="Press any key to continue . . ."):
         """Wait for any keypress (like the Windows pause command), extending
-        the tracked region so a following clear() wipes everything up to
-        and including this line."""
+        the tracked region so a following clearBackToStart() wipes everything up
+        to and including this line."""
         print(prompt, end="", flush=True)
         msvcrt.getwch()
         print()
@@ -232,11 +219,13 @@ class ConsoleDebug:
 
     def reAskSameLine(self, prompt):
         """Re-display `prompt` on its original line after bad input and read
-        again. Expects the cursor to be on the line just below the prompt
-        (where a bare input() left it) and the prompt to have started at
-        column 0 of its line. When the prompt and its answer wrapped over
-        several lines, wipes every line they occupied, back to the row the
-        prompt started on, instead of only the last wrapped line."""
+        again. Expects the cursor to be on the line just below the prompt (where
+        a bare input() left it) and the prompt to have started at column 0 of
+        its line. When the prompt and its answer wrapped over several lines,
+        wipes every line they occupied, back to the row the prompt started on,
+        instead of only the last wrapped line. A re-ask of the same prompt
+        replaces the previous record for that prompt, so replay shows only the
+        final answer, not the invalid one."""
         info = self._get_info()
         cursor_y = info.dwCursorPosition.Y
 
@@ -258,12 +247,12 @@ class ConsoleDebug:
 
         # reprint the prompt at its original start and read fresh
         self.kernel32.SetConsoleCursorPosition(self.handle, COORD(0, prompt_start_y))
-        print(prompt.lstrip("\r\n"), end="", flush=True)
+        self.print(prompt, end="", flush=True)
         self._prompt_start_y = prompt_start_y
         self._last_prompt = prompt
         # re-ask is the guard against a bad replay: drop the old prompt+answer
         # record now, before reading, so a bad answer can never survive into
-        # replay, even if the new record below fails to replace it
+        # replay.
         if self._recorded and self._recorded[-1].startswith(prompt):
             self._recorded.pop()
         result = input()
@@ -272,46 +261,11 @@ class ConsoleDebug:
 
         return result.strip().lower()
 
-    def erasePrompt(self):
-        """Erase the last prompt that was read, and nothing else. Wipes
-        every line the prompt and its answer occupied, back to the row the
-        prompt started on, then leaves the cursor at that row, so the next
-        output starts where the prompt was. The table above the prompt is left
-        untouched, and the viewport is not moved. Used after the user has
-        answered a prompt, so a later clear() does not have to wipe that prompt
-        line as well."""
-        if self._prompt_start_y is None:
-            return
-
-        info = self._get_info()
-        cursor_y = info.dwCursorPosition.Y
-        prompt_start_y = self._prompt_start_y
-        if prompt_start_y >= cursor_y:
-            return
-
-        self._wipeLines(prompt_start_y, cursor_y)
-
-        self.kernel32.SetConsoleCursorPosition(self.handle, COORD(0, prompt_start_y))
-        self._end = self._get_info().dwCursorPosition
-        self._prompt_start_y = None
-        self._last_prompt = None
-
     def _recordAnswer(self, prompt, result):
         # Record prompt + raw answer + newline, exactly as displayed: prompt as
         # passed (leading \n and trailing space included), answer as typed (not
-        # stripped/lowered), then the newline from Enter. A re-ask of the same
-        # prompt replaces the previous record for that prompt, so replay shows
-        # only the final answer, not the invalid one.
+        # stripped/lowered), then the newline from Enter.
         text = f"{prompt}{result}\n"
-        if self._recorded and self._recorded[-1].startswith(prompt):
-            self._recorded[-1] = text
-        else:
-            self._recorded.append(text)
-
-    def record(self, text):
-        """Manually record `text` to be replayed later. Nothing is
-        recorded automatically: only what the caller records here
-        is held, so the caller always knows what the record holds."""
         self._recorded.append(text)
 
     def replay(self):
@@ -324,37 +278,20 @@ class ConsoleDebug:
         finished, so the next screen starts with an empty record."""
         self._recorded = []
 
-    def clear(self):
+    def clearBackToStart(self):
+        # Clears from wherever the cursor is now, back to this instance's _start,
+        # so it can clear output below its own workspace too. The name says that:
+        # it clears back to the start, not just its own region.
         if self._start is None or self._end is None:
             return
 
         info = self._get_info()
-        width = info.dwSize.X
-        written = wintypes.DWORD()
 
         # the cursor may be past _end: plain print() output after the last
         # tracked print/input moves it without updating _end, so wipe up
         # to wherever the cursor actually is now
         end_y = max(self._end.Y, info.dwCursorPosition.Y)
-
-        for y in range(self._start.Y, end_y + 1):
-            position = COORD(0, y)
-
-            self.kernel32.FillConsoleOutputCharacterW(
-                self.handle,
-                " ",
-                width,
-                position,
-                ctypes.byref(written),
-            )
-
-            self.kernel32.FillConsoleOutputAttribute(
-                self.handle,
-                info.wAttributes,
-                width,
-                position,
-                ctypes.byref(written),
-            )
+        self._wipeLines(self._start.Y, end_y + 1)
 
         self.kernel32.SetConsoleCursorPosition(
             self.handle,

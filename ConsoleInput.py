@@ -48,7 +48,7 @@ class ConsoleInput:
         if not isinstance(onBlank, BlankMeans):
             raise TypeError("onBlank must be a BlankMeans enum value")
 
-        answer = debugOut.autoScrollThenChoose(prompt)
+        answer = debugOut.autoScrollThenPrompt(prompt)
         while True:
             if answer in ("y", "n"):
                 return answer == "y"
@@ -68,7 +68,7 @@ class ConsoleInput:
         self, prompt, debugOut, firstOption, lastOption, extraChoices=()
     ):
         # return the entered number/choice string, or "" when blank
-        selectionStr = debugOut.autoScrollThenChoose(prompt)
+        selectionStr = debugOut.autoScrollThenPrompt(prompt)
         while selectionStr and not (
             selectionStr in extraChoices
             or (
@@ -92,7 +92,7 @@ class ConsoleInput:
         )
 
         # row index input
-        print()  # single newline, not printed on re-ask
+        debugOut.print(record=True)  # single newline, not printed on re-ask
         rowSelection = self.promptNumberInRange(
             rowPrompt,
             debugOut,
@@ -130,8 +130,8 @@ class ConsoleInput:
         )
 
         # row indexes input
-        print()  # single newline, not printed on re-ask
-        selectionStr = debugOut.autoScrollThenChoose(rowPrompt)
+        debugOut.print(record=True)  # single newline, not printed on re-ask
+        selectionStr = debugOut.autoScrollThenPrompt(rowPrompt)
         while True:
             # cancelled or selected None
             if not selectionStr:

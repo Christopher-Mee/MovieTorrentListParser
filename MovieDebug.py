@@ -145,10 +145,11 @@ class MovieDebug:
                 if highlightText:
                     # copy highlight text
                     pyperclip.copy(highlightText)
-                    print(
+                    debugOut.print(
                         self.consoleInput.formatPrompt(
                             searchTextCopiedMsg, highlightText=highlightText
-                        )
+                        ),
+                        record=True,
                     )
 
                     # set up fragment to auto-scroll to the first instance of
@@ -290,23 +291,23 @@ class MovieDebug:
             # prompt user to continue, exit, or edit a row. Long dfs cause the
             # console to scroll down. Auto scroll back up, so df rows can be
             # screened from top to bottom.
-            choice = debugOut.autoScrollThenChoose(f"\n{debugPrompt} ")
+            choice = debugOut.autoScrollThenPrompt(f"\n{debugPrompt} ")
             while choice not in ("y", "n", "e"):
                 choice = debugOut.reAskSameLine(f"\n{debugPrompt} ")
 
             if choice == "y":
-                debugOut.clear()
+                debugOut.clearBackToStart()
                 debugOut.clearRecord()
                 return
             if choice == "n":
                 sys.exit(0)
             # choice == "e":
             if self.SKIP_WAIT == onEditSelection(parsedMovies, debugOut, printTable):
-                debugOut.clear()
+                debugOut.clearBackToStart()
                 continue
 
             debugOut.waitForAnyKey()
-            debugOut.clear()
+            debugOut.clearBackToStart()
 
     def buildPtnFilterDfDebug(self, parsedMovies):
         dfDebug = parsedMovies[["year", "title", "episodeName", "excess"]]
@@ -387,7 +388,16 @@ class MovieDebug:
                     return line.rstrip("\r\n")
         return None
 
-    def promptRerun(self, parsedMovies, debugOut, rerunMode, *, beforeRerun=None):
+    def promptRerun(
+        self,
+        parsedMovies,
+        debugOut,
+        rerunMode,
+        *,
+        beforeRerun=None,
+        callerDebugOut=None,
+        refreshTable=None,
+    ):
         # prompts and titles
         debugOnRerunPrompt = "Enable debugging for the re-run? (Y/N, blank to skip): "
         rerunRowPromptTitle = "\nRe-running line {lineNumber} with {rerunMode}:"
@@ -491,8 +501,8 @@ class MovieDebug:
                 rerunRowsPromptTitle.format(lineCount=lineCount, rerunMode=rerunMode)
             )
 
-        print(rerunTitle)
-        print()
+        debugOut.print(rerunTitle, record=True)
+        debugOut.print(record=True)
         try:
             # set subprocess arguments
             append = "false"  # cannot append, required step to import result
@@ -552,6 +562,9 @@ class MovieDebug:
         for newRowDataIndex, (lineNumber, oldRowDataIndex, _, oldRowData) in enumerate(
             rerunRows
         ):
+            # clear previous comparison
+            compareOut.clearRecord()
+
             newRowData = newRows.iloc[newRowDataIndex]
 
             dfCompare = pd.DataFrame(
@@ -559,7 +572,7 @@ class MovieDebug:
                 index=["OLD", "NEW"],
                 columns=newRows.columns,
             )
-            compareOut.print(self.dfToString(dfCompare))
+            compareOut.print(self.dfToString(dfCompare), record=True)
 
             # confirm before applying
             if self.consoleInput.promptYesNo(
@@ -567,24 +580,53 @@ class MovieDebug:
             ):
                 # apply new row data, overwriting old data
                 parsedMovies.loc[oldRowDataIndex] = newRowData.values
+                resultAccepted = True
 
                 resultMsg = self.consoleInput.formatPrompt(
                     rerunResultAccepted, lineNumber=lineNumber
                 )
             else:
+                resultAccepted = False
                 resultMsg = self.consoleInput.formatPrompt(rerunResultDiscarded)
 
-            # print result and clear current comparison
-            # don't clear if last comparison
-            compareOut.print(resultMsg)
-            if newRowDataIndex < len(rerunRows) - 1:
+            # print result
+            compareOut.print(resultMsg, record=True)
+
+            if (  # row updated
+                resultAccepted
+                and refreshTable is not None
+                and callerDebugOut is not None
+            ):
+                # clear previous console output, bottom up.
+                callerDebugOut.clearBackToStart()
+
+                # refresh table, then rebuild console output, top down.
+                refreshTable()
+                callerDebugOut.replay()
+                debugOut.replay()
+                compareOut.replay()
+
+            # don't clear if last comparison! Upstream menu duplicates the last wait and clear.
+            isLastRow = len(rerunRows) - 1 == newRowDataIndex
+            if not isLastRow:
+                # clear current comparison
                 compareOut.waitForAnyKey()
-                compareOut.clear()
+                compareOut.clearBackToStart()
 
-    def promptRerunMovieWithSearchYearFallback(self, parsedMovies, debugOut):
-        return self.promptRerun(parsedMovies, debugOut, self.SEARCH_YEAR_FALLBACK)
+    def promptRerunMovieWithSearchYearFallback(
+        self, parsedMovies, debugOut, callerDebugOut=None, refreshTable=None
+    ):
+        return self.promptRerun(
+            parsedMovies,
+            debugOut,
+            self.SEARCH_YEAR_FALLBACK,
+            callerDebugOut=callerDebugOut,
+            refreshTable=refreshTable,
+        )
 
-    def promptRerunMovieWithSpokenLangSelection(self, parsedMovies, debugOut):
+    def promptRerunMovieWithSpokenLangSelection(
+        self, parsedMovies, debugOut, callerDebugOut=None, refreshTable=None
+    ):
         return self.promptRerun(
             parsedMovies,
             debugOut,
@@ -594,6 +636,8 @@ class MovieDebug:
                 debugOut,
                 highlightText="Languages",
             ),
+            callerDebugOut=callerDebugOut,
+            refreshTable=refreshTable,
         )
 
     def promptSpokenLanguageSelection(
@@ -667,12 +711,18 @@ class MovieDebug:
             dOut.print("\n" + self.dfToString(dfCompare) + "\n")
 
         dOut.waitForAnyKey()
-        dOut.clear()
+        dOut.clearBackToStart()
         return selectedLangCode
 
-    def promptNormalRerun(self, parsedMovies, debugOut):
+    def promptNormalRerun(
+        self, parsedMovies, debugOut, callerDebugOut=None, refreshTable=None
+    ):
         return self.promptRerun(
-            parsedMovies, debugOut, self.NORMAL_RERUN_WITH_DEBUGGING
+            parsedMovies,
+            debugOut,
+            self.NORMAL_RERUN_WITH_DEBUGGING,
+            callerDebugOut=callerDebugOut,
+            refreshTable=refreshTable,
         )
 
     def promptOptionsMenu(self, parsedMovies, callerDebugOut, refreshTable=None):
@@ -689,17 +739,21 @@ class MovieDebug:
             ),
             (
                 "rerun row(s) using original torrent name with TMDb search-year fallback",
-                lambda: self.promptRerunMovieWithSearchYearFallback(parsedMovies, dout),
+                lambda: self.promptRerunMovieWithSearchYearFallback(
+                    parsedMovies, dout, callerDebugOut, refreshTable
+                ),
             ),
             (
                 "rerun row(s) using original torrent name with spoken language selection",
                 lambda: self.promptRerunMovieWithSpokenLangSelection(
-                    parsedMovies, dout
+                    parsedMovies, dout, callerDebugOut, refreshTable
                 ),
             ),
             (
                 "rerun row(s) using original torrent name with debugging enabled",
-                lambda: self.promptNormalRerun(parsedMovies, dout),
+                lambda: self.promptNormalRerun(
+                    parsedMovies, dout, callerDebugOut, refreshTable
+                ),
             ),
             (
                 "Copy current results to clipboard",
@@ -731,15 +785,18 @@ class MovieDebug:
         )
 
         while True:
+            # clear previous output and start recording the new output
+            dout.clearRecord()
+
             # print options menu
-            dout.print(formattedMenu)
+            dout.print(formattedMenu, record=True)
 
             # options menu input
             selectionStr = self.consoleInput.promptNumberInRange(
                 formattedPrompt, dout, firstOption, lastOption
             )
             if not selectionStr:
-                dout.clear()
+                dout.clearBackToStart()
                 return self.SKIP_WAIT
 
             # process selection
@@ -748,9 +805,9 @@ class MovieDebug:
             onSelection()
 
             dout.waitForAnyKey()
-            dout.clear()
+            dout.clearBackToStart()
             if refreshTable is not None:
-                callerDebugOut.clear()
+                callerDebugOut.clearBackToStart()
                 refreshTable()
                 callerDebugOut.replay()
 
