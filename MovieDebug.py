@@ -402,7 +402,7 @@ class MovieDebug:
         debugOnRerunPrompt = "Enable debugging for the re-run? (Y/N, blank to skip): "
         rerunRowPromptTitle = "\nRe-running line {lineNumber} with {rerunMode}:"
         rerunRowsPromptTitle = "\nRe-running {lineCount} lines with {rerunMode}:"
-        applyChangesPrompt = "\nApply these changes? [Y/N]: "
+        applyChangesPrompt = "\nApply these changes? (Y/N, blank=Y): "
 
         # keep changes msg's
         rerunResultDiscarded = "\nNo changes were made!"
@@ -576,7 +576,9 @@ class MovieDebug:
 
             # confirm before applying
             if self.consoleInput.promptYesNo(
-                self.consoleInput.formatPrompt(applyChangesPrompt), compareOut
+                self.consoleInput.formatPrompt(applyChangesPrompt),
+                compareOut,
+                onBlank=BlankMeans.Yes,
             ):
                 # apply new row data, overwriting old data
                 parsedMovies.loc[oldRowDataIndex] = newRowData.values
