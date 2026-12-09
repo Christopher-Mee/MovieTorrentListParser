@@ -130,6 +130,18 @@ class MovieDebug:
             else df.to_string(na_rep=self.NA_REPLACEMENT_DEBUG_OUTPUT)
         )
 
+    def extractUrl(self, text):
+        if not isinstance(text, str):
+            return None
+        match = re.search(r'https?://[^\s"\'<>\]\)]+', text)
+        if not match:
+            return None
+        return match.group(0).rstrip(".,;")
+
+    def openUrl(self, url):
+        if url:
+            webbrowser.open_new_tab(url)
+
     def askOpenIMDbUrl(self, imdbCellValue, debugOut, *, highlightText=None):
         openIMDbPromptText = "Open the IMDb URL? (Y/N, blank=Y): "
         searchTextCopiedMsg = (
@@ -157,6 +169,35 @@ class MovieDebug:
                     encodedText = quote(highlightText, safe="").replace("-", "%2D")
                     imdbUrl = imdbUrl.split("#", 1)[0] + "#:~:text=" + encodedText
                 self.openUrl(imdbUrl)
+
+    def buildUrlListFromDf(self, parsedMovies, IMDbCol):
+        return [self.extractUrl(cellValue) for cellValue in parsedMovies[IMDbCol]]
+
+    def openAllUrlsFromDf(self, parsedMovies, IMDbCol):
+        tabOpenDelay = self.TAB_OPEN_DELAY
+        firstUrl = True
+        for url in self.buildUrlListFromDf(parsedMovies, IMDbCol):
+            if url:
+                if not firstUrl:
+                    time.sleep(tabOpenDelay)
+                self.openUrl(url)
+                firstUrl = False
+
+    def promptOpenIMDbUrl(self, parsedMovies, debugOut):
+        result = self.consoleInput.promptRowSelection(
+            parsedMovies, debugOut, allowAll=True
+        )
+        if result is None:
+            return
+
+        selectedIndex, firstRow = result
+        if selectedIndex == self.consoleInput.ALL_ROWS:
+            self.openAllUrlsFromDf(parsedMovies, self.IMDB_COL)
+            return
+
+        selectedRowIndex = parsedMovies.index[selectedIndex - firstRow]
+        IMDbUrl = self.extractUrl(parsedMovies.loc[selectedRowIndex, self.IMDB_COL])
+        self.openUrl(IMDbUrl)
 
     def prepareFinalTitleCorrection(self, rowData, oldTitle, debugOut):
         # open IMDb URL if more info is needed for row correction
@@ -339,47 +380,6 @@ class MovieDebug:
             debugTitle="Tag Filter Screening:",
             buildDfDebug=self.buildPtnFilterDfDebug,
         )
-
-    def extractUrl(self, text):
-        if not isinstance(text, str):
-            return None
-        match = re.search(r'https?://[^\s"\'<>\]\)]+', text)
-        if not match:
-            return None
-        return match.group(0).rstrip(".,;")
-
-    def openUrl(self, url):
-        if url:
-            webbrowser.open_new_tab(url)
-
-    def buildUrlListFromDf(self, parsedMovies, IMDbCol):
-        return [self.extractUrl(cellValue) for cellValue in parsedMovies[IMDbCol]]
-
-    def openAllUrlsFromDf(self, parsedMovies, IMDbCol):
-        tabOpenDelay = self.TAB_OPEN_DELAY
-        firstUrl = True
-        for url in self.buildUrlListFromDf(parsedMovies, IMDbCol):
-            if url:
-                if not firstUrl:
-                    time.sleep(tabOpenDelay)
-                self.openUrl(url)
-                firstUrl = False
-
-    def promptOpenIMDbUrl(self, parsedMovies, debugOut):
-        result = self.consoleInput.promptRowSelection(
-            parsedMovies, debugOut, allowAll=True
-        )
-        if result is None:
-            return
-
-        selectedIndex, firstRow = result
-        if selectedIndex == self.consoleInput.ALL_ROWS:
-            self.openAllUrlsFromDf(parsedMovies, self.IMDB_COL)
-            return
-
-        selectedRowIndex = parsedMovies.index[selectedIndex - firstRow]
-        IMDbUrl = self.extractUrl(parsedMovies.loc[selectedRowIndex, self.IMDB_COL])
-        self.openUrl(IMDbUrl)
 
     def getTorrentNameFromFile(self, textFilePath, fileLineNumber):
         with open(textFilePath, encoding="utf-8") as f:
