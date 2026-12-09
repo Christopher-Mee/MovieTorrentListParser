@@ -109,13 +109,58 @@ class ConsoleInput:
         )
         return (rowIndex, firstRowIndex)
 
-    def promptRowsSelection(self, parsedMovies, debugOut, allowAllValue=False):
+    def formatRowsSelection(self, rowsSelection):
+        """
+        compress consecutive runs of 3 or more into ranges:
+        [1, 3, 4, 5] -> "1, 3-5"
+
+        a run of 2 stays as two numbers:
+        [1, 2, 4] -> "1, 2, 4"
+        """
+        MINIMUM_RANGE_SIZE = 3
+
+        if not rowsSelection:
+            return ""
+
+        sortedRowsSelection = sorted(set(rowsSelection))
+
+        rangeStart = rangeEnd = sortedRowsSelection[0]
+        rowRanges = []
+        for rowSelection in sortedRowsSelection[1:]:
+            # check for consecutive selection
+            if rowSelection == rangeEnd + 1:
+                rangeEnd = rowSelection
+            else:  # append, no more consecutive selections found
+                rowRanges.append((rangeStart, rangeEnd))
+                rangeStart = rangeEnd = rowSelection
+        # append, no more selections to check
+        rowRanges.append((rangeStart, rangeEnd))
+
+        rowsSelectionParts = []
+        for rangeStart, rangeEnd in rowRanges:
+            if rangeEnd - rangeStart + 1 >= MINIMUM_RANGE_SIZE:  # range selection
+                rowsSelectionParts.append(f"{rangeStart}-{rangeEnd}")
+            elif rangeStart == rangeEnd:  # single selection
+                rowsSelectionParts.append(str(rangeStart))
+            else:  # range selection, but less than minimum range
+                rowsSelectionParts.append(str(rangeStart))
+                rowsSelectionParts.append(str(rangeEnd))
+
+        return ", ".join(rowsSelectionParts)
+
+    def promptRowsSelection(
+        self, parsedMovies, debugOut, allowAllValue=False, allowedRows=None
+    ):
         # return (rowIndexes list [], firstRowIndex), or None on cancel. accepts
         # space or comma separated row numbers and ranges, duplicates are
         # dropped. A selects all rows. Range ex. [3-5] (*inclusive).
         # allowAllValue False returns the list of all row numbers, True returns
         # ALL_ROWS constant instead. When True the caller function handles what
         # all does.
+        # allowedRows restricts the selection to a specific set of rows only: a
+        # single selection outside the set rejects the whole multi-selection and
+        # then re-asks, a range keeps only the allowed rows inside itself, and
+        # 'A' or allValue only returns the allowed set of rows.
         COMMA = ","
         SPACE = " "
         DASH = "-"
@@ -123,11 +168,22 @@ class ConsoleInput:
 
         firstRowIndex = self.FIRST_ROW_INDEX
         lastRow = firstRowIndex + len(parsedMovies) - 1
-        rowPrompt = self.formatPrompt(
-            'Row numbers ({firstRow}-{lastRow}, ex. 1 3-5, A for all, blank to cancel): ',
-            firstRow=firstRowIndex,
-            lastRow=lastRow,
-        )
+
+        # return when the allowed rows selection set is empty []
+        if allowedRows is not None and not allowedRows:
+            return None
+
+        if allowedRows is None:
+            rowPrompt = self.formatPrompt(
+                "Row numbers ({firstRow}-{lastRow}, ex. 1 3-5, A for all, blank to cancel): ",
+                firstRow=firstRowIndex,
+                lastRow=lastRow,
+            )
+        else:
+            rowPrompt = self.formatPrompt(
+                "Row numbers ({allowedRows}, A for all, blank to cancel): ",
+                allowedRows=self.formatRowsSelection(allowedRows),
+            )
 
         # row indexes input
         debugOut.print(record=True)  # single newline, not printed on re-ask
@@ -141,8 +197,10 @@ class ConsoleInput:
             if selectionStr in self.ALLOW_ALL_INPUT:
                 if allowAllValue:
                     return (self.ALL_ROWS, firstRowIndex)
-                # generate list of all row numbers
-                return (list(range(firstRowIndex, lastRow + 1)), firstRowIndex)
+                # generate list of all row numbers or only a list of all the allowed row numbers.
+                if allowedRows is None:
+                    return (list(range(firstRowIndex, lastRow + 1)), firstRowIndex)
+                return (list(allowedRows), firstRowIndex)
 
             # split selection for parsing
             rowsSelection = selectionStr.replace(COMMA, SPACE).split()
@@ -166,8 +224,20 @@ class ConsoleInput:
                     if not (firstRowIndex <= rangeStart <= rangeEnd <= lastRow):
                         break
 
-                    # validate range values, prevent duplicates
-                    for rowNumber in range(rangeStart, rangeEnd + 1):
+                    # validate range values. When the selection is restricted, a
+                    # range keeps only the allowed rows from the whole range.
+                    rangeAllowedRowNumbers = [
+                        rowNumber
+                        for rowNumber in range(rangeStart, rangeEnd + 1)
+                        if allowedRows is None or rowNumber in allowedRows
+                    ]
+
+                    # invalid range with no allowed rows inside it is rejected and re-asked
+                    if not rangeAllowedRowNumbers:
+                        break
+
+                    # prevent duplicates
+                    for rowNumber in rangeAllowedRowNumbers:
                         if rowNumber not in rowNumbers:
                             rowNumbers.append(rowNumber)
                 # row selection
@@ -175,8 +245,11 @@ class ConsoleInput:
                     # convert to int from str
                     rowNumber = int(rowSelection)
 
-                    # validate row
+                    # validate row number is inside valid range
                     if not firstRowIndex <= rowNumber <= lastRow:
+                        break
+                    # validate row number is inside valid restricted range
+                    if allowedRows is not None and rowNumber not in allowedRows:
                         break
 
                     # prevent duplicates
